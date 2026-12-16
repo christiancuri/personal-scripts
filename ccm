@@ -1,37 +1,128 @@
 #!/bin/bash
 
-commit_message=$(git diff --cached | claude --model "claude-haiku-4-5" --no-session-persistence --setting-sources "" --strict-mcp-config --disable-slash-commands --tools "" -p "IMPORTANT: Output ONLY the commit message. Do NOT include any preamble, explanation, or conversational text like 'Let me analyze' or 'Here is'. Start directly with the commit type.
+set -euo pipefail
 
-Generate a git commit message using the Conventional Commits format:
+MAX_LINE_LENGTH=90
+
+run_codex() {
+  # gpt-6-sol on the fast tier, low reasoning, no hooks/user config/rules; stdin is the input.
+  local out err
+  out=$(mktemp)
+  err=$(mktemp)
+  if ! codex exec "$1" \
+    --model gpt-6-sol \
+    -c 'service_tier="fast"' \
+    -c 'model_reasoning_effort="low"' \
+    --disable hooks \
+    --ignore-user-config \
+    --ignore-rules \
+    --ephemeral \
+    --sandbox read-only \
+    --skip-git-repo-check \
+    --output-last-message "$out" >/dev/null 2>"$err"; then
+    cat "$err" >&2
+    rm -f "$out" "$err"
+    return 1
+  fi
+  cat "$out"
+  rm -f "$out" "$err"
+}
+
+too_long_lines() {
+  awk -v max="$MAX_LINE_LENGTH" '
+    length($0) > max {
+      printf "line %d has %d chars: %s\n", NR, length($0), $0
+      found = 1
+    }
+    END { exit found ? 1 : 0 }
+  '
+}
+
+read -r -d '' commit_prompt <<'PROMPT' || true
+IMPORTANT: Output ONLY the commit message. Do NOT include any preamble,
+explanation, or conversational text like 'Let me analyze' or 'Here is'.
+Start directly with the commit type.
+
+Generate a git commit message using the Conventional Commits format.
 
 RULES:
-1. Use the correct commit type (feat, fix, chore, docs, style, refactor, test, etc.)
-2. Include scope in parentheses when relevant
-3. Write a clear, concise subject line (max 90 characters) starting with a LOWERCASE letter. NEVER start the subject with an uppercase letter. Example: 'fix(auth): add token refresh' NOT 'fix(auth): Add token refresh'
-4. Add a body with bullet points describing the changes (each line max 90 characters)
-5. Use hyphens (-) for bullet points
-6. Break long lines at word boundaries to stay within 90 character limit
-7. Focus only on the technical changes, no metadata or attribution
-8. CRITICAL: When referencing function names, variables, file names, or any code identifiers in the commit message, wrap them in single quotes ('...'). NEVER use double quotes or backticks anywhere in the output. Only single quotes are allowed for quoting. Double quotes and backticks break shell scripts.
+1. Use the correct commit type: feat, fix, chore, docs, style, refactor, test,
+   or another valid Conventional Commit type.
+2. Include scope in parentheses when relevant.
+3. Write a clear subject line with 90 characters or fewer.
+4. After 'type(scope): ', the subject text MUST start with a lowercase letter.
+5. Add a body with concise bullet points describing the technical changes.
+6. Use hyphens (-) for top-level bullet points.
+7. HARD LINE LIMIT: every physical output line MUST be 90 characters or fewer,
+   including the subject, blank lines, bullets, wrapped continuation lines, file
+   paths, function names, and punctuation.
+8. If a bullet would be longer than 90 characters, wrap it at a word boundary.
+   Continuation lines MUST be indented with two spaces and MUST also stay within
+   90 characters.
+9. Split long enumerations across multiple bullets or continuation lines.
+10. Prefer shorter wording over exhaustive detail when needed to stay within
+    the line limit.
+11. Do not combine several file paths, endpoints, functions, models, or feature
+    names on one line if that could exceed the line limit.
+12. When referencing function names, variables, file names, or other code
+    identifiers, wrap them in single quotes ('...').
+13. Never use double quotes or backticks anywhere in the output.
+14. Focus only on technical changes; include no metadata or attribution.
+15. Before final output, audit every line and rewrite any line over 90 chars.
 
-OUTPUT FORMAT (start your response directly with this, no other text):
-type(scope): lowercase subject line (MUST start with lowercase letter)
+OUTPUT FORMAT:
+type(scope): lowercase subject line
 
 - First change description
 - Second change description
+  wrapped continuation when needed
 - Third change description
 
 DO NOT INCLUDE:
 - Any preamble or conversational text before the commit message
 - 'Let me analyze' or similar phrases
-- Generated with Claude comments
+- Generated with Claude/Grok comments
 - Co-authored-by lines
-- Double quotes (\") anywhere in the message - use single quotes (') only
-- Backticks of any kind (single or triple) - use single quotes instead
+- Double quotes (") anywhere in the message; use single quotes only
+- Backticks of any kind; use single quotes only
 - git commit -m commands
 - Any metadata or attribution
-- Uppercase first letter in the subject (e.g. 'Add', 'Fix', 'Update' - use 'add', 'fix', 'update' instead)
+- Uppercase first letter in the subject, like 'Add', 'Fix', or 'Update'
 
-Your first line must be the commit type(scope).")
+Your first line must be the commit type and optional scope.
+PROMPT
+
+read -r -d '' repair_prompt <<'PROMPT' || true
+IMPORTANT: Output ONLY the corrected commit message.
+
+Rewrite the provided commit message so it follows these rules:
+- Preserve the Conventional Commit type and scope when possible.
+- Every physical output line MUST be 90 characters or fewer.
+- Wrap long bullet points at word boundaries.
+- Indent wrapped continuation lines with two spaces.
+- Split long lists into shorter bullets or continuation lines.
+- Keep the subject text after 'type(scope): ' starting with a lowercase letter.
+- Use single quotes for code identifiers.
+- Never use double quotes or backticks.
+- Include no explanation, metadata, attribution, or markdown code fence.
+
+Audit every line before returning the final message. If any line is longer than
+90 characters, rewrite it again before output.
+PROMPT
+
+commit_message=$(git diff --cached | run_codex "$commit_prompt")
+
+if ! errors=$(printf '%s\n' "$commit_message" | too_long_lines); then
+  commit_message=$(printf 'Line length violations:\n%s\n\nDraft:\n%s\n' \
+    "$errors" \
+    "$commit_message" | run_codex "$repair_prompt")
+fi
+
+if ! errors=$(printf '%s\n' "$commit_message" | too_long_lines); then
+  printf 'ccm: generated commit message still has lines over %s chars:\n%s\n' \
+    "$MAX_LINE_LENGTH" \
+    "$errors" >&2
+  exit 1
+fi
 
 echo "$commit_message"
