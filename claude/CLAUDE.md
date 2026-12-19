@@ -198,8 +198,11 @@ cover how I work.
 ### Tickets and branches
 
 - Start a ticket with `/linear <ID>`.
+- I work across three Linear teams: `STU` (Studio), `ENG` (Engineering) and
+  `FOU` (Foundation). The team does not tell which repository a ticket
+  belongs to: any of them can hold pasito-app or Salto work.
 - Branch: `mike/<TICKET-ID>`, ID in uppercase (`mike/STU-1279`,
-  `mike/ENG-15630`), cut from `origin/main`. Ignore Linear's suggested
+  `mike/ENG-15630`, `mike/FOU-42`), cut from `origin/main`. Ignore Linear's suggested
   `branchName`. Work without a ticket: `mike/<short-kebab-slug>`.
 - Worktrees live at `~/.worktrees/<repo>/<slug>` (`<repo>` is `pasito-app` or
   `salto`), on disk, never in `/tmp` or `.claude/worktrees/`. Never
