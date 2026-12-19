@@ -74,10 +74,12 @@ Prefer them over the claude.ai MCP connectors for these services. Run
     `jam skills get jam-cli`. Add `--json` to pipe into `jq`.
 - **Linear** (`linear`) — issues, projects, cycles, docs.
   - `linear issue view <ID>` / `linear issue list` / `linear issue query`.
-  - `linear issue id` prints the issue for the current branch;
-    `linear issue start <ID>` checks out its branch and marks it started.
+  - `linear issue id` prints the issue for the current branch. Do not use
+    `linear issue start`: it checks out Linear's own branch name, which breaks
+    the branch rule in the Pasito section.
   - `linear issue comment`, `linear issue create|update` for writes.
-  - Use `--json` when parsing and `--no-input` so it never hangs on a prompt.
+  - Use `--json` when parsing and `--no-input` so it never hangs on a prompt
+    (`linear issue update` has no `--no-input` flag).
   - Fallback for anything uncovered: `linear api` (raw GraphQL).
 - **Notion** (`ntn`) — pages and databases as Markdown.
   - `ntn pages get <page-id>` — read a page (frontmatter + Markdown). From a
@@ -105,13 +107,19 @@ Prefer them over the claude.ai MCP connectors for these services. Run
     `pscale agent-guide` (or `pscale --skill`) if it isn't in context.
   - Always pass `--format json`. `--org` goes on the subcommand, never on
     root `pscale`; positionals first, then flags.
-  - Pasito: org `pasito`, database `app`. Always pass `--org pasito`
-    explicitly; the CLI's default org is not Pasito's.
-  - `pscale branch list app --org pasito --format json` to see branches.
-  - `pscale sql app <branch> --org pasito --format json --query "..."` runs
+  - Org `pasito`. Always pass `--org pasito` explicitly; the CLI's default
+    org is not Pasito's. Databases:
+    - `app`: pasito-app's MySQL (Vitess). Branches `main` (prod), `staging`,
+      `main-mask` (masked prod copy), `pr-<N>` previews.
+    - `core`: Salto's Postgres. Branch `main` is production, fed live from
+      `app` by `apps/mysql-sync`. Add `--dbname postgres` to `pscale sql`.
+  - `pscale branch list <db> --org pasito --format json` to see branches.
+  - `pscale sql <db> <branch> --org pasito --format json --query "..."` runs
     one query with the read-only `reader` role by default.
-  - Writes and DDL on shared branches (`main`, `staging`, `main-mask`) need my
-    approval every time, as does `--role writer|admin` or `--force`.
+  - Writes and DDL on shared branches (`app`: `main`, `staging`, `main-mask`;
+    `core`: `main` and any masked or staging branch made later) need my
+    approval every time, as does `--role writer|admin` or `--force`, except
+    where the Pasito section below allows it.
   - Diagnosing a slow or erroring DB: `insights` (historical) first, then
     `inspect` (live) and `metrics`.
 
@@ -170,12 +178,46 @@ its worktrees). It does not apply to any other project.
 - Report skipped checks as skipped; never claim they passed.
 - The same rule lives in the repo's `CLAUDE.local.md`.
 
-## Pasito Repository Only: PRs Are Not Done Until Green and Tested
+## Pasito: pasito-app and Salto
 
-This section applies only to the Pasito repo (`pasitoengineering/pasito-app`,
-wherever it is checked out: `~/workspace/pasito/pasito-app`,
-`~/workspace/pasito/repos/pasito-app`, and all of its worktrees). It does not
-apply to any other project.
+Applies to both Pasito repositories, wherever they are checked out, and all
+their worktrees, and to no other project. Every Pasito repository and project
+lives directly in `~/workspace/pasito/<repo>`:
+
+- **pasito-app** (`pasitoengineering/pasito-app`): `~/workspace/pasito/pasito-app`.
+- **Salto** (`pasitoengineering/salto`): `~/workspace/pasito/salto`. Salto is
+  Pasito v2: same Linear workspace, Jam, Notion, PostHog and PlanetScale org;
+  Postgres (`core`) kept in sync with pasito-app's MySQL (`app`) by CDC.
+
+A checkout somewhere else (such as an old `~/workspace/pasito/repos/`) is a
+leftover: use it if it is the only one, but never create new ones there.
+
+The repository's own `AGENTS.md` still wins on code conventions; these rules
+cover how I work.
+
+### Tickets and branches
+
+- Start a ticket with `/linear <ID>`.
+- Branch: `mike/<TICKET-ID>`, ID in uppercase (`mike/STU-1279`,
+  `mike/ENG-15630`), cut from `origin/main`. Ignore Linear's suggested
+  `branchName`. Work without a ticket: `mike/<short-kebab-slug>`.
+- Worktrees live at `~/.worktrees/<repo>/<slug>` (`<repo>` is `pasito-app` or
+  `salto`), on disk, never in `/tmp` or `.claude/worktrees/`. Never
+  `git switch` in a main checkout: another agent is usually working there.
+  This overrides the repositories' own worktree conventions.
+- Scope a card to its own Acceptance Criteria. Extra AC proposed in comments,
+  even mine, are out of scope unless I say so: list them apart, or ask once.
+
+### Linear
+
+- Comments you draft for me: short, plain, outcome-first, about 5 to 8 lines
+  (what was wrong, what fixes it, what was tested, what to decide). No deep
+  technical detail unless I ask, and nothing the team already knows.
+- Marking a PR ready does not move the ticket. When I ask for a status change,
+  set it yourself: `linear issue update <ID> --state "<name>"`; state names
+  come from `linear team states <TEAM> --json` (`.nodes[].name`).
+
+### PRs are not done until green and tested
 
 Every time a pull request is opened or pushed to, the work is not done until:
 
@@ -184,11 +226,24 @@ Every time a pull request is opened or pushed to, the work is not done until:
 - **Greptile is 5/5.** Wait for the Greptile review and address its findings
   until the score is 5/5. Always required, no exceptions.
 - **The change is tested in the running app**, when the change calls for it:
-  log in with the `agent-login` skill and exercise the change in the QA
-  environment and in the PR's preview environment, to prove it really works.
+  - pasito-app: log in with the `agent-login` skill and exercise the change in
+    the QA environment and in the PR's preview environment.
+  - Salto: there are no preview, QA or staging environments yet. Exercise the
+    change locally with `pnpm dev` (or Storybook for components).
 
 The app test is a judgment call. Skip it when there is nothing to exercise in
 the app, such as a change that only touches CI files or documentation. Waiting
 for green CI and Greptile 5/5 still applies to those PRs.
 
 Report skipped app tests as skipped, with the reason; never claim they passed.
+
+### Data and environments
+
+- pasito-app staging (PlanetScale `app` branch `staging` and the `staging`
+  SST stage) can be read and written freely, for repro and QA; report what you
+  wrote. `app` `main` and `main-mask` still need my approval for every write.
+- Salto has one environment, `prod`, and `core` `main` holds production data
+  that mysql-sync keeps writing: every write, DDL or migration there needs my
+  approval. Never run the MySQL import against it.
+- Real customer data stays out of plans, branches, commits, PRs, tests and
+  Linear comments, in both repositories.
